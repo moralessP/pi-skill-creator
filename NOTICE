@@ -1,0 +1,21 @@
+pi-skill-creator
+Copyright 2025 Moraless Philius
+
+This repository is a derivative work of the "skill-creator" skill from
+Anthropic's skills collection:
+
+    https://github.com/anthropics/skills/tree/main/skills/skill-creator
+
+The original skill is Copyright Anthropic and is licensed under the Apache
+License 2.0.
+
+Changes made for this fork (pi adaptation):
+  - scripts/run_eval.py rewritten to drive `pi --print/--mode json` instead
+    of `claude -p`, with pi-specific trigger detection via JSONL events
+  - scripts/improve_description.py adapted to call `pi --print --no-session`
+  - scripts/run_loop.py adjusted for the new run_eval signature
+  - SKILL.md rewritten for pi (acp_delegate sub-agents, pi skill discovery,
+    /skill:name invocation, headless viewer notes)
+  - Minor wording fixes in generate_report.py, viewer.html, schemas.md
+
+See docs/ADAPTATION.md for the full change log.

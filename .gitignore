@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Packaged skill artifacts
+*.skill
+
+# Eval workflow workspaces / iterations
+workspace/
+iteration-*/
+benchmark.json
+benchmark.md
+
+# pi local state
+.pi/
+
+# Editor / OS
+.DS_Store
+*.swp

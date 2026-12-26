@@ -1,0 +1,18 @@
+[
+  {
+    "query": "I want to build a small agent skill for my team, can you help me set it up?",
+    "should_trigger": true
+  },
+  {
+    "query": "Can you write a reusable playbook doc for our onboarding process?",
+    "should_trigger": true
+  },
+  {
+    "query": "What's the weather like in Paris today?",
+    "should_trigger": false
+  },
+  {
+    "query": "Refactor this Python function to use list comprehensions",
+    "should_trigger": false
+  }
+]
