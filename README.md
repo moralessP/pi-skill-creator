@@ -11,10 +11,14 @@ Full details in [`docs/ADAPTATION.md`](docs/ADAPTATION.md).
 Clone the repo and copy the skill into your pi skills directory:
 
 ```bash
-git clone https://github.com/moralessP/pi-skill-creator.git ~/.agents/skills/
+git clone https://github.com/moralessP/pi-skill-creator.git /tmp/pi-skill-creator
+mkdir -p ~/.agents/skills/pi-skill-creator
+cp -r /tmp/pi-skill-creator/skills/pi-skill-creator/. ~/.agents/skills/pi-skill-creator/
 ```
 
-Then restart pi or run `/reload` in a session. Pi will discover the skill from `~/.agents/skills/`.
+**Requirements:**
+
+Python 3 and [PyYAML](https://pypi.org/project/PyYAML/) (used by `quick_validate.py`)
 
 ## Usage
 
@@ -38,18 +42,18 @@ python3 scripts/quick_validate.py ~/.agents/skills/my-skill
 
 # Trigger evals: does the skill fire on relevant queries and stay silent otherwise?
 python3 -m scripts.run_eval \
-  --eval-set examples/trigger_evals.json \
+  --eval-set ../../examples/trigger_evals.json \
   --skill-path ~/.agents/skills/my-skill \
   --runs-per-query 3 --num-workers 2 --verbose
 
 # Optimize a skill's description against trigger evals (iterative)
 python3 -m scripts.run_loop \
-  --eval-set examples/trigger_evals.json \
+  --eval-set ../../examples/trigger_evals.json \
   --skill-path ~/.agents/skills/my-skill \
   --max-iterations 5 --verbose
 
 # Package a skill as a .skill file
-python3 scripts/package_skill.py ~/.agents/skills/my-skill
+python3 -m scripts.package_skill ~/.agents/skills/my-skill
 ```
 
 See `python3 -m scripts.run_eval --help` (and the same for `run_loop`, `improve_description`) for all flags.
@@ -63,7 +67,7 @@ For each eval query, the script runs a fresh pi process **without** skill discov
 The eval viewer opens a browser automatically. On a headless machine, generate the static report instead:
 
 ```bash
-python3 scripts/generate_report.py <workspace-dir> --static
+python3 eval-viewer/generate_review.py <workspace-dir> --static report.html
 ```
 
 ## Attribution & License

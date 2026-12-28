@@ -42,12 +42,16 @@ in a neutral temp working directory. Key mechanics:
 - **Early exit**: once the event is seen (or the query completes), the
   process is terminated to save tokens/time.
 - **Description injection**: `_write_test_skill()` copies the skill to a temp
-  dir and rewrites the frontmatter `description` as a YAML folded block scalar
-  (`>-`), so `run_loop.py` can iterate on wording safely.
-- **Schema preserved**: output JSON is identical to upstream
+  dir and rewrites the frontmatter `description` as a YAML double-quoted
+  scalar (`json.dumps`), so wording containing quotes or special characters
+  is injected losslessly and `run_loop.py` can iterate on it safely.
+- **Schema preserved**: output JSON keeps the upstream shape
   (`skill_name`, `description`, `results[{query, should_trigger,
-trigger_rate, triggers, runs, pass}]`, `summary{total, passed, failed}`),
-  so `run_loop.py`, `aggregate_benchmark.py`, and the viewer work unchanged.
+trigger_rate, triggers, runs, pass, failed_runs}]`,
+  `summary{total, passed, failed, failed_runs}`), so `run_loop.py`,
+  `aggregate_benchmark.py`, and the viewer work unchanged. Failed eval runs
+  are counted rather than silently folded into `False`, and the script exits
+  non-zero when any eval run failed.
 - New `skill_path` parameter (required for temp-skill creation);
   `--model` takes a pi model pattern (`provider/model-id`).
 - Guard: errors out clearly if `pi` is not on `PATH`.
@@ -63,7 +67,9 @@ trigger_rate, triggers, runs, pass}]`, `summary{total, passed, failed}`),
 - Prompt wording updated: "Claude" → "agent"/"pi" throughout the system
   prompt sent to the model.
 - `<new_description>` tag parsing, the >1024-char shorten-retry, and the
-  history JSON schema are unchanged.
+  history JSON schema are unchanged; a second retry additionally strips or
+  rejects angle brackets (`<`/`>`) so the result always passes
+  `quick_validate.py`.
 
 ### `scripts/run_loop.py` — adjusted
 
@@ -91,10 +97,25 @@ trigger_rate, triggers, runs, pass}]`, `summary{total, passed, failed}`),
 
 ### Kept verbatim (verified harness-agnostic)
 
-`scripts/utils.py`, `scripts/aggregate_benchmark.py`,
-`scripts/package_skill.py`, `scripts/quick_validate.py`,
-`eval-viewer/generate_review.py`, `agents/analyzer.md`,
-`agents/comparator.md`, `agents/grader.md`, `assets/eval_review.html`.
+`scripts/utils.py`, `agents/comparator.md`, and `agents/grader.md` are
+unchanged since the adaptation. The files originally kept verbatim that
+have since received review fixes:
+
+- `scripts/aggregate_benchmark.py` — reads real `total_tokens` from
+  `timing.json` (keeps `output_chars` only as a clearly-labeled fallback);
+  computes `runs_per_configuration` from actual run counts; exits 1 when no
+  results are found.
+- `scripts/package_skill.py` — usage strings updated to `python3
+scripts/package_skill.py`; added a `__package__` import fallback.
+- `scripts/quick_validate.py` — empty name/description checks; accepts
+  `allowed-tools` and `disable-model-invocation` frontmatter; clear PyYAML
+  install hint.
+- `eval-viewer/generate_review.py` — total-order-safe sorting for mixed or
+  missing eval ids; `<` escaped as `\u003c` in embedded JSON; docstring
+  corrected to `--previous-workspace`.
+- `agents/analyzer.md` — typo fix ("unblids" → "unblinds").
+- `assets/eval_review.html` — deleted (orphaned leftover; the viewer is
+  `eval-viewer/generate_review.py` + `viewer.html`).
 
 ## pi CLI facts relied on (verified)
 

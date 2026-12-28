@@ -15,7 +15,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from scripts.utils import parse_skill_md
+if __package__:
+    from scripts.utils import parse_skill_md
+else:
+    from utils import parse_skill_md
 
 
 def _call_pi(prompt: str, model: str | None, timeout: int = 300) -> str:
@@ -139,7 +142,7 @@ Based on the failures, write a new and improved description that is more likely 
 1. Avoid overfitting
 2. The list might get loooong and it's injected into ALL queries and there might be a lot of skills, so we don't want to blow too much space on any given description.
 
-Concretely, your description should not be more than about 100-200 words, even if that comes at the cost of accuracy. There is a hard limit of 1024 characters — descriptions over that will be truncated, so stay comfortably under it.
+Concretely, your description should not be more than about 100-200 words, even if that comes at the cost of accuracy. There is a hard limit of 1024 characters — descriptions over that will be truncated, so stay comfortably under it. Do NOT use angle brackets (< or >) anywhere in the description — the skill validator rejects them.
 
 Here are some tips that we've found to work well in writing these descriptions:
 - The skill should be phrased in the imperative -- "Use this skill for" rather than "this skill does"
@@ -203,6 +206,50 @@ Please respond with only the new description text in <new_description> tags, not
             description = description[:1024]
             transcript["truncated"] = True
 
+    # Safety net 2: quick_validate rejects descriptions containing angle
+    # brackets. If the model used them anyway, make one fresh call that quotes
+    # the offending version and asks for a bracket-free rewrite; strip any
+    # remaining brackets as a last resort so the result always validates.
+    if "<" in description or ">" in description:
+        bracket_prompt = (
+            f"{prompt}\n\n"
+            f"---\n\n"
+            f"A previous attempt produced this description, which contains "
+            f"angle brackets (< or >) and the skill validator rejects those:\n\n"
+            f'"{description}"\n\n'
+            f"Rewrite it without any angle brackets and under 1024 characters, "
+            f"keeping the most important trigger words and intent coverage. "
+            f"Respond with only the new description in <new_description> tags."
+        )
+        bracket_text = _call_pi(bracket_prompt, model)
+        match = re.search(
+            r"<new_description>(.*?)</new_description>", bracket_text, re.DOTALL
+        )
+        rewritten = (
+            match.group(1).strip().strip('"')
+            if match
+            else bracket_text.strip().strip('"')
+        )
+
+        transcript["bracket_rewrite_prompt"] = bracket_prompt
+        transcript["bracket_rewrite_response"] = bracket_text
+        transcript["bracket_rewrite_description"] = rewritten
+
+        stripped = rewritten.replace("<", "").replace(">", "")
+        if stripped.strip():
+            description = stripped
+            if stripped != rewritten:
+                transcript["brackets_stripped"] = True
+        else:
+            # Rewrite unusable: strip brackets from the original instead.
+            description = description.replace("<", "").replace(">", "")
+            transcript["brackets_stripped"] = True
+
+        # The rewrite may have changed the length; re-enforce the hard limit.
+        if len(description) > 1024:
+            description = description[:1024]
+            transcript["truncated"] = True
+
     # Accurate FINAL length/limit status (the earlier over_limit is pre-shorten).
     transcript["final_char_count"] = len(description)
     transcript["final_over_limit"] = len(description) > 1024
@@ -244,10 +291,39 @@ def main():
         print(f"Error: No SKILL.md found at {skill_path}", file=sys.stderr)
         sys.exit(1)
 
-    eval_results = json.loads(Path(args.eval_results).read_text())
+    try:
+        eval_results = json.loads(Path(args.eval_results).read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        print(
+            f"Error: could not load eval results from {args.eval_results}: {e}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if (
+        not isinstance(eval_results, dict)
+        or not all(k in eval_results for k in ("description", "results", "summary"))
+        or not isinstance(eval_results["results"], list)
+        or any(
+            not isinstance(r, dict) or "query" not in r for r in eval_results["results"]
+        )
+    ):
+        print(
+            f"Error: {args.eval_results} is not a valid eval results file "
+            "(expected an object with 'description', 'results', and 'summary'; "
+            "every result entry must have a 'query')",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     history = []
     if args.history:
-        history = json.loads(Path(args.history).read_text())
+        try:
+            history = json.loads(Path(args.history).read_text())
+        except (OSError, json.JSONDecodeError) as e:
+            print(
+                f"Error: could not load history from {args.history}: {e}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
     name, _, content = parse_skill_md(skill_path)
     current_description = eval_results["description"]

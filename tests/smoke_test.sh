@@ -22,6 +22,8 @@ if [[ "${1:-}" == "--e2e" ]]; then
         echo "ERROR: pi not found on PATH"; exit 1
     }
     TMP_EVAL="$(mktemp)"
+    # Remove the temp eval set on any exit (including failures under set -e).
+    trap 'rm -f "$TMP_EVAL"' EXIT
     cat >"$TMP_EVAL" <<'EOF'
 [
   {"query": "I want to build a small agent skill for my team, can you help me set it up?", "should_trigger": true},

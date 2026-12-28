@@ -28,7 +28,10 @@ import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
-from scripts.utils import parse_skill_md
+if __package__:
+    from scripts.utils import parse_skill_md
+else:
+    from utils import parse_skill_md
 
 
 def find_project_root() -> Path:
@@ -77,20 +80,17 @@ def _write_test_skill(skill_path: Path, description: str) -> tuple[Path, Path]:
     if end_idx is None:
         raise ValueError(f"{skill_md} frontmatter is not closed")
 
-    # Replace the description field with a YAML folded block scalar (safe for
-    # arbitrary text, no escaping needed).
+    # Replace the description field with a single-line YAML double-quoted
+    # scalar: json.dumps produces a lossless, properly escaped YAML string, so
+    # arbitrary text (quotes, backslashes, newlines) round-trips without the
+    # folding pitfalls of block scalars.
     out_lines = lines[:1]
     i = 1
     replaced = False
     while i < end_idx:
         line = lines[i]
         if line.startswith("description:"):
-            out_lines.append("description: >-")
-            # Indent EVERY line: a folded block scalar requires all continuation
-            # lines indented. A multi-line description with an unindented line is
-            # malformed YAML that pi silently fails to load -> 0 triggers on every
-            # query (misleading eval). Mirrors the original's defense.
-            out_lines.append("\n".join("  " + l for l in description.split("\n")))
+            out_lines.append("description: " + json.dumps(description))
             replaced = True
             # Skip the original description value (single line or block).
             i += 1
@@ -264,13 +264,19 @@ def run_eval(
     if shutil.which("pi") is None:
         raise RuntimeError("pi CLI not found on PATH")
 
+    # Fail fast on duplicate queries: results are keyed by eval-set index, so
+    # duplicates would silently collapse and corrupt the output ordering.
+    queries = [item["query"] for item in eval_set]
+    if len(set(queries)) != len(queries):
+        raise ValueError("eval_set contains duplicate queries; each must be unique")
+
     tmp_dir, skill_md_path = _write_test_skill(Path(skill_path), description)
     results = []
 
     try:
         with ProcessPoolExecutor(max_workers=num_workers) as executor:
             future_to_info = {}
-            for item in eval_set:
+            for idx, item in enumerate(eval_set):
                 for run_idx in range(runs_per_query):
                     future = executor.submit(
                         run_single_query,
@@ -280,37 +286,43 @@ def run_eval(
                         timeout,
                         model,
                     )
-                    future_to_info[future] = (item, run_idx)
+                    future_to_info[future] = (idx, run_idx)
 
-            query_triggers: dict[str, list[bool]] = {}
-            query_items: dict[str, dict] = {}
+            # Key results by eval-set index so output preserves input order.
+            query_triggers: dict[int, list[bool]] = {}
+            failed_per_query: dict[int, int] = {}
             for future in as_completed(future_to_info):
-                item, _ = future_to_info[future]
-                query = item["query"]
-                query_items[query] = item
-                if query not in query_triggers:
-                    query_triggers[query] = []
+                idx, _ = future_to_info[future]
+                if idx not in query_triggers:
+                    query_triggers[idx] = []
                 try:
-                    query_triggers[query].append(future.result())
+                    query_triggers[idx].append(future.result())
                 except Exception as e:
+                    # Worker failures are counted, NOT folded into False: a
+                    # failed run says nothing about triggering.
                     print(f"Warning: query failed: {e}", file=sys.stderr)
-                    query_triggers[query].append(False)
+                    failed_per_query[idx] = failed_per_query.get(idx, 0) + 1
 
-        for query, triggers in query_triggers.items():
-            item = query_items[query]
-            trigger_rate = sum(triggers) / len(triggers)
-            should_trigger = item["should_trigger"]
-            if should_trigger:
-                did_pass = trigger_rate >= trigger_threshold
+        for idx, item in enumerate(eval_set):
+            triggers = query_triggers.get(idx, [])
+            if triggers:
+                trigger_rate = sum(triggers) / len(triggers)
+                if item["should_trigger"]:
+                    did_pass = trigger_rate >= trigger_threshold
+                else:
+                    did_pass = trigger_rate < trigger_threshold
             else:
-                did_pass = trigger_rate < trigger_threshold
+                # Every run for this query failed; triggering cannot be shown.
+                trigger_rate = 0.0
+                did_pass = False
             results.append(
                 {
-                    "query": query,
-                    "should_trigger": should_trigger,
+                    "query": item["query"],
+                    "should_trigger": item["should_trigger"],
                     "trigger_rate": trigger_rate,
                     "triggers": sum(triggers),
                     "runs": len(triggers),
+                    "failed_runs": failed_per_query.get(idx, 0),
                     "pass": did_pass,
                 }
             )
@@ -328,8 +340,28 @@ def run_eval(
             "total": total,
             "passed": passed,
             "failed": total - passed,
+            "failed_runs": sum(failed_per_query.values()),
         },
     }
+
+
+def load_eval_set(path: Path) -> list[dict]:
+    """Load an eval-set JSON file with clear errors for the common failure modes."""
+    path = Path(path)
+    if not path.exists():
+        raise ValueError(f"eval set file not found: {path}")
+    try:
+        data = json.loads(path.read_text())
+    except json.JSONDecodeError as e:
+        raise ValueError(f"eval set file {path} is not valid JSON: {e}") from e
+    if not isinstance(data, list):
+        raise ValueError(f"eval set file {path} must contain a JSON array")
+    for i, item in enumerate(data):
+        if not isinstance(item, dict) or "query" not in item:
+            raise ValueError(
+                f"eval set entry {i} in {path} must be an object with a 'query' field"
+            )
+    return data
 
 
 def main():
@@ -363,7 +395,12 @@ def main():
     )
     args = parser.parse_args()
 
-    eval_set = json.loads(Path(args.eval_set).read_text())
+    try:
+        eval_set = load_eval_set(Path(args.eval_set))
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
     skill_path = Path(args.skill_path)
 
     if not (skill_path / "SKILL.md").exists():
@@ -403,6 +440,9 @@ def main():
             )
 
     print(json.dumps(output, indent=2))
+    # Non-zero exit when any eval run failed, so callers can detect it.
+    if output["summary"]["failed_runs"]:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

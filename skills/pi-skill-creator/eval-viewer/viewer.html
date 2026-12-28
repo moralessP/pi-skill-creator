@@ -1129,9 +1129,10 @@
       html += "<h2 style='font-family: Poppins, sans-serif; margin-bottom: 0.5rem;'>Benchmark Results</h2>";
       html += "<p style='color: var(--text-muted); font-size: 0.875rem; margin-bottom: 1.25rem;'>";
       if (metadata.skill_name) html += "<strong>" + escapeHtml(metadata.skill_name) + "</strong> &mdash; ";
-      if (metadata.timestamp) html += metadata.timestamp + " &mdash; ";
-      if (metadata.evals_run) html += "Evals: " + metadata.evals_run.join(", ") + " &mdash; ";
-      html += (metadata.runs_per_configuration || "?") + " runs per configuration";
+      if (metadata.timestamp) html += escapeHtml(metadata.timestamp) + " &mdash; ";
+      const evals = Array.isArray(metadata.evals_run) ? metadata.evals_run.map(String).join(", ") : "";
+      if (evals) html += "Evals: " + escapeHtml(evals) + " &mdash; ";
+      html += escapeHtml(String(metadata.runs_per_configuration || "?")) + " runs per configuration";
       html += "</p>";
 
       // Summary table

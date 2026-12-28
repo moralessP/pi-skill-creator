@@ -1,0 +1,3 @@
+# Runtime dependencies for the pi-skill-creator scripts.
+# quick_validate.py parses skill frontmatter with PyYAML.
+pyyaml

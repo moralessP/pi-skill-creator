@@ -135,26 +135,38 @@ def load_run_results(benchmark_dir: Path) -> dict:
                     "total": grading.get("summary", {}).get("total", 0),
                 }
 
-                # Extract timing — check grading.json first, then sibling timing.json
+                # Extract timing. grading.json is the primary source (the
+                # grader copies timing there); timing.json is read
+                # unconditionally because it is the only source of real token
+                # counts.
                 timing = grading.get("timing", {})
                 result["time_seconds"] = timing.get("total_duration_seconds", 0.0)
+                result["tokens"] = None
+                result["metric_source"] = "unknown"
                 timing_file = run_dir / "timing.json"
-                if result["time_seconds"] == 0.0 and timing_file.exists():
+                if timing_file.exists():
                     try:
                         with open(timing_file) as tf:
                             timing_data = json.load(tf)
-                        result["time_seconds"] = timing_data.get(
-                            "total_duration_seconds", 0.0
-                        )
-                        result["tokens"] = timing_data.get("total_tokens", 0)
+                        if result["time_seconds"] == 0.0:
+                            result["time_seconds"] = timing_data.get(
+                                "total_duration_seconds", 0.0
+                            )
+                        if timing_data.get("total_tokens") is not None:
+                            result["tokens"] = timing_data["total_tokens"]
+                            result["metric_source"] = "timing.json"
                     except json.JSONDecodeError:
                         pass
 
                 # Extract metrics if available
                 metrics = grading.get("execution_metrics", {})
                 result["tool_calls"] = metrics.get("total_tool_calls", 0)
-                if not result.get("tokens"):
+                if result["tokens"] is None:
+                    # Last resort: output_chars is NOT a token count. Keep it
+                    # only so the column is never empty, and label the source
+                    # so downstream readers don't mistake it for real tokens.
                     result["tokens"] = metrics.get("output_chars", 0)
+                    result["metric_source"] = "output_chars (not tokens)"
                 result["errors"] = metrics.get("errors_encountered", 0)
 
                 # Extract expectations — viewer requires fields: text, passed, evidence
@@ -245,6 +257,11 @@ def generate_benchmark(
     results = load_run_results(benchmark_dir)
     run_summary = aggregate_results(results)
 
+    # Actual runs per configuration (max across configs), not a hardcoded 3.
+    runs_per_configuration = max(
+        (len(config_runs) for config_runs in results.values()), default=0
+    )
+
     # Build runs array for benchmark.json
     runs = []
     for config in results:
@@ -261,6 +278,7 @@ def generate_benchmark(
                         "total": result["total"],
                         "time_seconds": result["time_seconds"],
                         "tokens": result.get("tokens", 0),
+                        "metric_source": result.get("metric_source", "unknown"),
                         "tool_calls": result.get("tool_calls", 0),
                         "errors": result.get("errors", 0),
                     },
@@ -280,7 +298,7 @@ def generate_benchmark(
             "analyzer_model": "<model-name>",
             "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "evals_run": eval_ids,
-            "runs_per_configuration": 3,
+            "runs_per_configuration": runs_per_configuration,
         },
         "runs": runs,
         "run_summary": run_summary,
@@ -377,6 +395,15 @@ def main():
 
     # Generate benchmark
     benchmark = generate_benchmark(args.benchmark_dir, args.skill_name, args.skill_path)
+
+    # Nothing to aggregate: fail loudly instead of writing a near-empty file.
+    if not benchmark["runs"]:
+        print(
+            f"Error: no run results found in {args.benchmark_dir} "
+            f"(expected eval-*/<config>/run-*/grading.json)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     # Determine output paths
     output_json = args.output or (args.benchmark_dir / "benchmark.json")

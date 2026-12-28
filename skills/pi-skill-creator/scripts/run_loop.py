@@ -15,10 +15,16 @@ import time
 import webbrowser
 from pathlib import Path
 
-from scripts.generate_report import generate_html
-from scripts.improve_description import improve_description
-from scripts.run_eval import find_project_root, run_eval
-from scripts.utils import parse_skill_md
+if __package__:
+    from scripts.generate_report import generate_html
+    from scripts.improve_description import improve_description
+    from scripts.run_eval import find_project_root, load_eval_set, run_eval
+    from scripts.utils import parse_skill_md
+else:
+    from generate_report import generate_html
+    from improve_description import improve_description
+    from run_eval import find_project_root, load_eval_set, run_eval
+    from utils import parse_skill_md
 
 
 def split_eval_set(
@@ -35,13 +41,26 @@ def split_eval_set(
     random.shuffle(trigger)
     random.shuffle(no_trigger)
 
-    # Calculate split points
-    n_trigger_test = max(1, int(len(trigger) * holdout))
-    n_no_trigger_test = max(1, int(len(no_trigger) * holdout))
+    # Calculate split points. Never move a whole group to test (train must
+    # stay non-empty), and only hold out when the group has >= 2 items.
+    def _test_count(group_len: int) -> int:
+        if group_len < 2:
+            return 0
+        return min(max(1, int(group_len * holdout)), group_len - 1)
+
+    n_trigger_test = _test_count(len(trigger))
+    n_no_trigger_test = _test_count(len(no_trigger))
 
     # Split
     test_set = trigger[:n_trigger_test] + no_trigger[:n_no_trigger_test]
     train_set = trigger[n_trigger_test:] + no_trigger[n_no_trigger_test:]
+
+    # Fallback for tiny eval sets: guarantee a 1/1 split so train is never 0.
+    if not test_set and len(eval_set) >= 2:
+        if trigger:
+            test_set.append(trigger.pop(0))
+        elif no_trigger:
+            test_set.append(no_trigger.pop(0))
 
     return train_set, test_set
 
@@ -201,7 +220,8 @@ def run_loop(
 
             print_eval_stats("Train", train_results["results"], eval_elapsed)
             if test_results:
-                print_eval_stats("Test ", test_results["results"], 0)
+                # Train and test ran in one batch, so the same elapsed applies.
+                print_eval_stats("Test ", test_results["results"], eval_elapsed)
 
         if train_summary["failed"] == 0:
             exit_reason = f"all_passed (iteration {iteration})"
@@ -322,11 +342,16 @@ def main():
     parser.add_argument(
         "--results-dir",
         default=None,
-        help="Save all outputs (results.json, report.html, log.txt) to a timestamped subdirectory here",
+        help="Save all outputs (results.json, report.html) to a timestamped subdirectory here",
     )
     args = parser.parse_args()
 
-    eval_set = json.loads(Path(args.eval_set).read_text())
+    try:
+        eval_set = load_eval_set(Path(args.eval_set))
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
     skill_path = Path(args.skill_path)
 
     if not (skill_path / "SKILL.md").exists():

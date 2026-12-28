@@ -3,7 +3,7 @@ name: pi-skill-creator
 description: Create new pi skills, modify and improve existing skills, and measure skill performance. Use when users want to create a skill from scratch, edit or optimize an existing skill, run evals to test a skill, benchmark skill performance with variance analysis, or optimize a skill's description for better triggering accuracy in pi.
 ---
 
-# Skill Creator (pi adaptation)
+# Skill Creator
 
 A skill for creating new skills and iteratively improving them, adapted for the pi coding agent. Pi implements the [Agent Skills specification](https://agentskills.io/specification): skills live in directories with a `SKILL.md`, are advertised to the model by name + description at startup, and are fully loaded only when a task matches.
 
@@ -55,7 +55,7 @@ my-skill/
     └── template.json
 ```
 
-Frontmatter fields (Agent Skills spec): `name` (lowercase letters, numbers, hyphens; ≤64 chars; match the directory name for portability), `description` (≤1024 chars; determines routing), optionally `license`, `compatibility`, `metadata`. Malformed frontmatter or missing descriptions mean the skill is not loaded.
+Frontmatter fields (Agent Skills spec): `name` (lowercase letters, numbers, hyphens; ≤64 chars; match the directory name for portability), `description` (≤1024 chars; determines routing), optionally `license`, `allowed-tools`, `disable-model-invocation`, `compatibility`, `metadata`. Malformed frontmatter or missing descriptions mean the skill is not loaded.
 
 The description is the most important part — it is all the model sees when deciding whether to load the skill. State both **what** the skill does and **when** it applies. Be a little "pushy": a concise list of specifically relevant scenarios for when NOT to trigger it as well.
 
@@ -77,12 +77,8 @@ Create the eval set:
       "id": 1,
       "prompt": "The user's prompt, as they would realistically say it",
       "expected_output": "A description of what the result should look like",
-      "files": [
-        {
-          "name": "participant_note.md",
-          "path": "eval-files/participant_note.md"
-        }
-      ]
+      "files": ["eval-files/participant_note.md"],
+      "expectations": ["The output includes X", "The output file is under 3KB"]
     }
   ]
 }
@@ -100,11 +96,28 @@ For each test case, launch **two delegation runs in the same turn** — one with
 
 - **With skill**: task text like:
 
-  > Read the skill at `<absolute path to skill directory>/SKILL.md` and follow its instructions for this task. User task: `<prompt>`. Execute as the skill describes. Save all outputs to `<workspace>/iteration-1/<eval-id>/with_skill/outputs/`.
+  > Read the skill at `<absolute path to skill directory>/SKILL.md` and follow its instructions for this task. User task: `<prompt>`. Execute as the skill describes. Save all outputs to `<workspace>/iteration-1/eval-<eval_id>/with_skill/run-1/outputs/`.
 
 - **Without skill (baseline)**: same task text minus the skill instruction.
 
-Use the `worker` agent (it has read/edit/write/bash). Create the output directories before launching. Note: delegates run in fresh pi processes and may discover other installed skills; that mirrors a real session, but keep the baseline task text free of any mention of the skill under test.
+Use the `worker` agent (it has read/edit/write/bash). Create the output directories before launching. The canonical workspace layout is:
+
+```text
+<workspace>/iteration-<n>/
+└── eval-<eval_id>/
+    ├── eval_metadata.json          # {"eval_id": <eval_id>, "prompt": "<prompt>"}
+    ├── with_skill/
+    │   └── run-<k>/
+    │       ├── outputs/            # worker outputs go here
+    │       ├── grading.json        # written by the grader
+    │       └── timing.json         # written when timing data is available
+    └── without_skill/
+        └── run-<k>/                # same structure as with_skill
+```
+
+Each worker must create `eval_metadata.json` inside its `eval-<eval_id>/` directory (fields: `eval_id`, `prompt`) so runs can be labeled and ordered by eval id; runs without it still sort safely by run id.
+
+Note: delegates run in fresh pi processes and may discover other installed skills; that mirrors a real session, but keep the baseline task text free of any mention of the skill under test.
 
 ### Step 2: While runs happen — draft quantitative evals
 
@@ -118,10 +131,10 @@ When each delegate completes, save whatever timing data its result reports (dura
 
 Spawn a grader (delegate a `reviewer` or `worker` run whose task says: read `<skill-dir>/agents/grader.md` and grade the outputs against the assertions) — or grade inline yourself by reading `agents/grader.md` and following it. For each run, capture `total_tokens` and `duration_ms` where available. Save outputs to the workspace and grade immediately rather than waiting for all runs.
 
-Then aggregate into benchmark.json:
+Then aggregate into benchmark.json (run from the skill directory):
 
 ```bash
-python -m scripts.aggregate_benchmark <WORKSPACE>/iteration-N --skill-name <NAME>
+python3 -m scripts.aggregate_benchmark <WORKSPACE>/iteration-N --skill-name <NAME>
 ```
 
 Script summary:
@@ -202,10 +215,10 @@ When comparing two versions of a skill, or comparing outputs from different iter
 
 ## Description optimization
 
-The skill's description controls when it triggers. Optimize it with the eval loop:
+The skill's description controls when it triggers. Optimize it with the eval loop (run from the skill directory):
 
 ```bash
-python -m scripts.run_loop \
+python3 -m scripts.run_loop \
   --eval-set <path/to/trigger_evals.json> \
   --skill-path <path/to/skill> \
   --model <pi-model-pattern> \
@@ -214,6 +227,12 @@ python -m scripts.run_loop \
 ```
 
 Where `<pi-model-pattern>` is the model powering your pi session (e.g. `provider/model-id` — check the session's model info). The script alternates running `run_eval.py` and `improve_description.py` until the description passes or max iterations is hit. It tracks history and returns the best description found. It supports a train/test holdout split to prevent overfitting.
+
+After the loop finishes, apply the winning description to the skill: copy `best_description` from the loop's JSON output into the skill's frontmatter `description` field in SKILL.md, then re-validate:
+
+```bash
+python3 -m scripts.quick_validate <path/to/skill>
+```
 
 Trigger evals are a JSON array of `{"query": "...", "should_trigger": true|false}` entries. Generate ~20 of them, covering obvious should-trigger cases, ambiguous cases, and should-not-trigger cases that are similar to but distinct from the skill's domain.
 
@@ -230,8 +249,9 @@ Pi advertises each discovered skill (name, description, path) in the system prom
 
 The iteration directory contains:
 
-- `outputs/for-run-N/` (nested directories with skill or baseline outputs)
-- `grading.json` in each such directory
+- `eval-<eval_id>/eval_metadata.json` (eval id and prompt for each test case)
+- `eval-<eval_id>/<with_skill|without_skill>/run-<k>/outputs/` (worker outputs)
+- `grading.json` inside each `run-<k>/` directory
 - `feedback.json` (if the viewer was used)
 - `benchmark.json`
 - `benchmark.md`
@@ -240,10 +260,10 @@ The benchmark.md is a compact summary table of each run plus a few stats -- pass
 
 ## Packaging
 
-Once the skill is done, package it:
+Once the skill is done, package it (run from the skill directory):
 
 ```bash
-python -m scripts.package_skill <path/to/skill-folder>
+python3 -m scripts.package_skill <path/to/skill-folder>
 ```
 
 This creates a `.skill` file (a zip) in the skill folder. If the skill is already in a `.zip` file, you don't need to pack it. Tip: the `.skill` extension is just a zip — users can rename it to `.zip` if needed.

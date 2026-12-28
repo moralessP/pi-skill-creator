@@ -7,7 +7,7 @@ a tiny HTTP server. Feedback auto-saves to feedback.json in the workspace.
 
 Usage:
     python generate_review.py <workspace-path> [--port PORT] [--skill-name NAME]
-    python generate_review.py <workspace-path> --previous-feedback /path/to/old/feedback.json
+    python generate_review.py <workspace-path> --previous-workspace /path/to/old/workspace
 
 No dependencies beyond the Python stdlib are required.
 """
@@ -80,11 +80,24 @@ def get_mime_type(path: Path) -> str:
     return mime or "application/octet-stream"
 
 
+def _run_sort_key(run: dict) -> tuple[int, float, str]:
+    """Total-order-safe sort key for runs.
+
+    Runs with a numeric eval_id sort by it; runs without eval_metadata.json
+    (eval_id None) — or with non-numeric ids — sort after those, keyed by run
+    id, so mixed metadata can never raise TypeError on comparison.
+    """
+    eval_id = run.get("eval_id")
+    if isinstance(eval_id, (int, float)) and not isinstance(eval_id, bool):
+        return (0, float(eval_id), str(run.get("id", "")))
+    return (1, 0.0, str(run.get("id", "")))
+
+
 def find_runs(workspace: Path) -> list[dict]:
     """Recursively find directories that contain an outputs/ subdirectory."""
     runs: list[dict] = []
     _find_runs_recursive(workspace, workspace, runs)
-    runs.sort(key=lambda r: (r.get("eval_id", float("inf")), r["id"]))
+    runs.sort(key=_run_sort_key)
     return runs
 
 
@@ -321,7 +334,10 @@ def generate_html(
     if benchmark:
         embedded["benchmark"] = benchmark
 
-    data_json = json.dumps(embedded)
+    # Escape "<" as \u003c so output content containing "</script>" cannot
+    # terminate the surrounding <script> block in viewer.html (JSON parsers
+    # turn \u003c escapes back into "<", so data is unchanged).
+    data_json = json.dumps(embedded).replace("<", "\\u003c")
 
     return template.replace(
         "/*__EMBEDDED_DATA__*/", f"const EMBEDDED_DATA = {data_json};"

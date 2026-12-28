@@ -4,10 +4,18 @@ Quick validation script for skills - minimal version
 """
 
 import sys
-import os
 import re
-import yaml
 from pathlib import Path
+
+try:
+    import yaml
+except ImportError:
+    print(
+        "Error: PyYAML is required but not installed. "
+        "Install it with: pip install pyyaml",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 
 def validate_skill(skill_path):
@@ -45,6 +53,7 @@ def validate_skill(skill_path):
         "description",
         "license",
         "allowed-tools",
+        "disable-model-invocation",
         "metadata",
         "compatibility",
     }
@@ -86,6 +95,8 @@ def validate_skill(skill_path):
                 False,
                 f"Name is too long ({len(name)} characters). Maximum is 64 characters.",
             )
+    else:
+        return False, "Name must not be empty"
 
     # Extract and validate description
     description = frontmatter.get("description", "")
@@ -102,6 +113,8 @@ def validate_skill(skill_path):
                 False,
                 f"Description is too long ({len(description)} characters). Maximum is 1024 characters.",
             )
+    else:
+        return False, "Description must not be empty"
 
     # Validate compatibility field if present (optional)
     compatibility = frontmatter.get("compatibility", "")

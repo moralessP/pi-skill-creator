@@ -28,7 +28,7 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
                 {"query": r["query"], "should_trigger": r.get("should_trigger", True)}
             )
         if history[0].get("test_results"):
-            for r in history[0].get("test_results", []):
+            for r in history[0].get("test_results") or []:
                 test_queries.append(
                     {
                         "query": r["query"],
@@ -242,7 +242,7 @@ def generate_html(data: dict, auto_refresh: bool = False, skill_name: str = "") 
         test_total = h.get("test_total")
         description = h.get("description", "")
         train_results = h.get("train_results", h.get("results", []))
-        test_results = h.get("test_results", [])
+        test_results = h.get("test_results") or []
 
         # Create lookups for results by query
         train_by_query = {r["query"]: r for r in train_results}
